@@ -1,0 +1,289 @@
+---
+title: "Proyecto Individual"
+author: "Emily Sánchez"
+subtitle: "CA0204 - Herramientas de Ciencia de Datos I"
+institute: "Universidad de Costa Rica"
+titlepage: false
+editor: visual
+format:
+  html:
+    self-contained: true
+    embed-resources: true
+---
+
+```{r}
+# Carga de paquetes y datos. 
+library(tidyverse)
+library(readr)
+library(reshape2) # La funcion melt() ayuda a pasar una matriz a formato largo.
+library(RColorBrewer)   # El paquete ayuda los colores en los graficos.
+library(scales)   # El paquete ayuda a controlar los ejes, etiquetas, etc. en los gráficos de ggplot.
+
+spotify <- read.csv("/Users/emily/Desktop/UCR/Herramientas/Proyectos/Proyecto_Individual/data/spotify_churn_dataset.csv")
+```
+
+# Información del data frame
+
+```{r}
+# Se analiza la informacion general de data frame.
+
+dim(spotify) # Se observa que hay mil obervaciones y 10 variables.
+
+colnames(spotify)
+# 4 variables categoricas y 5 numericas la variable user_id es solo un identificador.
+
+# Primeras observaciones:
+head(spotify, 10)  
+
+# Se verifica la ausencia de NAs y valores nulos.
+colSums(is.na(spotify))
+sapply(spotify, is.null)
+
+# Se revisan los tipos de datos que almacena cada variable:
+sapply(spotify, class)
+
+# Resumen de cada variable:
+summary(spotify)
+
+# Se convierten variables categóricas a factor para trabajarlas con mas facilidad al realizar graficos. 
+spotify$subscription_type <- as.factor(spotify$subscription_type)
+spotify$churned <- spotify$churned <- factor(spotify$churned, levels = c("0", "1"))
+spotify$top_genre <- as.factor(spotify$top_genre)
+spotify$country <- as.factor(spotify$country)
+
+```
+
+## Visualizacion de outliers
+
+```{r}
+# Se crea un gráfico para visualizar los outliers por variable y, a su vez, decidir si se va a hacer alguna imputación.
+spotify %>% select(where(is.numeric), -c(churned)) %>%
+  pivot_longer(cols = everything(),
+               names_to = "variable",
+               values_to = "valor") %>% # Se pepara la info para poder graficar en facetas. Se pasan columnas a filas.
+  ggplot(aes(y = valor, fill = variable)) +
+  geom_boxplot(alpha = 0.6, color = "black") + # Se eligen boxplots para facilitar la visualización de outliers.
+  facet_wrap( ~ variable, scales = "free_y") +  # Se crea un plot por variable y la escala independiente.
+  theme_minimal()  +
+  theme(axis.text.x = element_blank()) + # Se quitan los numeros del eje x para disminuir el ruido en el gráfico.
+  labs(title = "Identificación de posibles outliers por variable cuantitativa", 
+       x = "", 
+       y = "Valor") # Se agrega un título adecuado al gráfico y etiquetas.
+
+
+
+# Note que varias variables tienen outliers. Sin embargo, dados los valores de el máximo y mínimo vistas en summary, la mayoría de los outliers representan casos que podrían darse en la vida real. No se recomienda imputar. Excepto por avg_daily_minutes. Los cual se desglozará en limpieza de datos. 
+
+# Se  compone una funcion para contar outliers
+contar_outliers <- function(x) {
+# Se sabe que IQR la distancia entre el tercer cuartil (Q3) y el primer cuartil (Q1). Es decir IQR = Q3 - Q1 donde:
+# Q1: el valor que separa el 25% más bajo de los datos 
+# Q3: el valor que separa el 75% más bajo de los datos (o tambien se puede ver como el que separa el 25% más alto).
+# Entonces IQR abarca el 50% central de los datos.
+  
+  Q1 <- quantile(x, 0.25) # Se calcula el primer y tercer cuartil.
+  Q3 <- quantile(x, 0.75)
+  IQR_val <- Q3 - Q1 # Se calcula el rango intercuartil.
+  
+  
+# La regla dice que cualquier valor menor a Q1 - 1.5 × IQR y cualquier valor mayor a Q3 + 1.5 × IQR se considera un valor atipico.
+  lim_inf <- Q1 - 1.5 * IQR_val
+  lim_sup <- Q3 + 1.5 * IQR_val
+  
+# Se cuentan cuántos valores están fuera del rango intercuartil.
+  suma_outliers <- sum(x < lim_inf | x > lim_sup)
+  return(suma_outliers) # Se retorna la cantidad de outliers.
+}
+
+contar_outliers(spotify$avg_daily_minutes) # Se cuentan para la variable avg_daily_minutes.
+
+
+```
+
+# Limpieza de datos
+
+```{r}
+# Se buscan registros duplicados y no se encuentran.
+sum(duplicated(spotify))
+
+# Se verifica que la identificación de cada usuario sea única.
+sum(duplicated(spotify$user_id))
+
+# Cuando se hizo summary del data frame y se visualizaron los outliers en lo boxplot, resultó que la variable avg_daily_min presentaba valores negativos. Sin embargo eso no es posible, pues el tiempo no toma valores por debajo de 0. Esto indica que probablemente fueron errores de registro. Así que, después de observar que habían pocos outliers en esa variable, (solo 3) se decidió usar el promedio para imputar los valores negativos. 
+
+# Se reemplazan valores negativos por el promedio de los positivos de la variable.
+promedio <- mean(spotify$avg_daily_minutes[spotify$avg_daily_minutes >= 0])
+spotify$avg_daily_minutes[spotify$avg_daily_minutes < 0] <- promedio
+
+# Se identifican las variables categóricas y se almacenan en un df
+categoricas <- spotify %>% select(where(is.factor))
+
+# Se identifican las variables categóricas y se almacenan en un df
+numericas <- spotify %>% select(where(is.numeric))
+```
+
+# Variable de interes
+
+```{r}
+# Se busca el porcentaje de usuarios de spotify que están activos (churned = 0) y el porcentaje que cancelo su servicio (churned = 1).
+prop.table(table(spotify$churned))
+
+
+```
+
+# Variables cuantitativas
+
+```{r}
+# Se crean histogramas para visualizar la distribución de las variables cuantitativas 
+
+numericas %>% # Se seleccionan solo variables numericas para visualizar cada distribución. 
+  pivot_longer(cols = everything(), # Se transforman las columnas a filas.
+               names_to = "variable",
+               values_to = "valor") %>% # Se prepara la info para poder graficar en facetas.
+  ggplot(aes(x = valor, fill = variable)) + # Se diferencia cada variable con colores.
+  geom_histogram(bins = 30,
+                 color = "black",
+                 alpha = 0.9) +
+  facet_wrap( ~ variable, scales = "free") +   # Cada variable tiene 1 histograma y cada histograma con su propia escala.
+  labs(title = "Histogramas de variables cuantitativas", x = NULL, y = "conteo") +
+  theme_minimal()  +
+  theme(legend.position = "none")
+
+
+```
+
+## Variables cuantitativas vs variable de interés
+
+```{r}
+# Se crean boxplots para visualizar la relacion entre cada variable cuantitativa y la de interes (churned).
+
+
+# Se recorre cada nombre de columna numérica (names(numericas) devuelve un vector de strings).
+for (col in names(numericas)) {
+  # Se crea un grafico para cada variable iterada.
+  p <- ggplot(
+    data = spotify, # Data frame que contiene las columnas que vamos a usar
+    aes(                                      
+      x = churned,                   
+      y = !!sym(col),   # sym(col) transforma el string col en un símbolo de columna y !! lo desenqueta ese dentro de aes() para que ggplot use la columna real.
+      fill = churned  # Se colorean las cajas según la categoría churn.
+    )) +
+    geom_boxplot() +  # geom_boxplot() dibuja los boxplots (mediana, IQR, bigotes y outliers)
+    # scale_y_continuous controla la escala del eje Y y ayuda ajustar los ticks del gráfico.
+    scale_y_continuous(
+      breaks = pretty_breaks(n = 10)  # Se hacen aprox 10 cortes por gráfico.
+    ) +
+    labs(
+      title = paste(col, "vs Churn"), # Se escribe el título.
+      x = "Churn (0 = Activo, 1 = No activo)",  
+      y = col   # Para la etiqueta del eje Y se usa el nombre de la variable.
+    ) +
+    theme_minimal() +          
+    theme(
+      legend.position = "none" # Se oculta la leyenda (fill está dado por churn y el eje X ya lo muestra).
+    )
+  
+  # Imprime el gráfico p.
+  print(p)
+
+}
+
+```
+
+# Variables categoricas
+
+```{r}
+# Se visualiza la distribución de cada variable categórica.
+for (var in names(categoricas)) { # Se recorre cada nombre de la variable y se grafica.
+  plot <- ggplot(spotify, aes(x = !!sym(var), fill = !!sym(var))) + # Se usan colores para distinguir las categorias.
+    geom_bar(color = "black", alpha = 0.9) + # Se hacen gráficos de barras. 
+    labs(
+      title = paste("Distribución de", var), # Título y etiquetas. 
+      x = NULL,
+      y = "Conteo"
+    ) +
+    theme_minimal()+
+  theme(legend.position = "none") # Se quita leyenda porque es redundante.
+  
+  print(plot)  # Se imprime el gráfico.
+}
+
+
+```
+
+## Variables categóricas vs variable de interés
+
+```{r}
+# Se corrige churned a numérica para usarla para sacar la tasa de deserción.
+spotify$churned <- as.numeric(spotify$churned) - 1
+
+# Se verifica que los valores estén bien.
+unique(spotify$churned)
+
+# Se define un vector con las variables categóricas por utilizar.
+# No se usa la variable "categoricas" porque la variable de interés es churned y churned está en categoricas.
+categoricas2 <- c("subscription_type", "country", "top_genre")
+
+for (col in categoricas2) {
+  # Se recorren las variables.
+  df_churn <- spotify %>%
+    group_by(across(all_of(col))) %>% # Se agrupan los datos por cada categoría de la variable.
+    summarise(tasa_de_desercion = mean(churned)) %>%  # Dentro de cada grupo se calcula el promedio de churned. Como este vale 0 o 1, es equivalente a calcular la tasa de deserción por grupo.
+    arrange(desc(tasa_de_desercion)) # Se ordenan.
+  
+  # Se grafica respecto a la data de arriba.
+  p <- ggplot(df_churn, aes(
+    x = reorder(!!sym(col), tasa_de_desercion),
+    
+    # Se reordenan las categorias (usando reorder que ordena los niveles de un factor) según el valor de la tasa de deserción. !!symcol() ayuda a convertir el texto en la col del df.
+    y = tasa_de_desercion,
+    # Se indica la altura de la barra.
+    fill = !!sym(col) # El color corresponde según la categoría de la variable iterada.
+  )) + 
+    geom_bar(stat = "identity",
+             color = "black",
+             alpha = 0.8) +  # Se usa geom_bar() para crear un grafico de barras con stat identity para que use los valores dados en el aes.
+    labs(
+      title = paste("Tasa de deserción por", col),
+      x = col,
+      y = "tasa_de_desercion"
+    ) +
+    theme_minimal() +
+    theme(legend.position = "none") # Se quita la leyenda porque es redundante.
+  print(p)
+}
+```
+
+# Correlaciones entre variables numéricas
+
+```{r}
+# Se crea la matriz de correlación usando el coeficiente Pearson:
+corr_mat <- numericas %>% # Se selecionan las variables cuantitativas.
+  cor(method = "pearson") %>%  # Se crea la matriz de correlación.
+  round(2) # Se redondea a 2 decimales.
+
+# Se convierte la matriz en formato "largo" para graficar.
+corr_mat2 <- melt(corr_mat)
+
+# Se crea el heatmap con la data ya preparada anteriormente.
+ggplot(corr_mat2, aes(x = Var1, y = Var2, fill = value)) +
+  geom_tile(color = "white") + # Se usa geom_tile para que sea un heatmap. Se dibujan rectandulos con borde blanco para separar celdas.
+  geom_text(aes(label = value), color = "black", size = 3) +  # Se agregan los valores por cuadro para observar el índice.
+  # Se usa scale_fill_gradient2 que define una escala con 3 puntos clave de color. Low para valores bajos, mid para valores intermedios y high para valores altos. Se define como el punto medio el 0 y se fijan los límites de la escala.
+  scale_fill_gradient2(
+    # Se agregan los colores del heatmap de acuerdo con el nivel de correlación.
+    low = "blue",
+    high = "red",
+    mid = "white",
+    midpoint = 0,
+    limit = c(-1, 1),  # Se ponen como limites de -1 y 1 porque el coeficiente de pearson toma valores en ese intervalo.
+    space = "Lab",  # Hace la transición más uniforme entre los cambios de colores.
+    name = "Coeficiente\nPearson" # Se agrega el nombre de la escala.
+  ) + 
+  theme_minimal() +
+  theme(axis.text.x = element_text(angle = 45, hjust = 1)) + # Se ajustan los nombres inferiores para que no se solapen.
+  coord_fixed() + # Sirve para que no se deformen los ejes del heatmap y se mantenga proporcional.
+  labs(title = "Mapa de calor de correlaciones usando el índice pearson") # Se agrega el título.
+
+
+```
